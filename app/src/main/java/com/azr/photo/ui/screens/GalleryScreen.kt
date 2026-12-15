@@ -317,11 +317,8 @@ fun GalleryScreen(
                         GlassChip("Hủy") { selection = emptySet() }
                     }
                 } else {
-                    AnimatedVisibility(
-                        visible = chromeVisible,
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
-                        enter = fadeIn(),
-                        exit = fadeOut()
+                    if (chromeVisible) Box(
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
                     ) {
                         Box(
                             modifier = Modifier
