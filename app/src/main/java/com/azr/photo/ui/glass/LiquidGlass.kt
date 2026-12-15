@@ -38,6 +38,14 @@ fun Modifier.glassPanel(shape: Shape = GlassShape): Modifier = this
     .border(0.5.dp, GlassSpecular, shape)
 
 /**
+ * Nền gần như đặc dùng cho hộp thoại và ô nhập, để chữ luôn đọc được trên mọi ảnh phía sau.
+ */
+fun Modifier.solidGlass(shape: Shape = GlassShape): Modifier = this
+    .clip(shape)
+    .background(Color(0xF01A1A22))
+    .border(0.5.dp, GlassSpecular, shape)
+
+/**
  * Làm mờ phần nội dung bên trong bằng RenderEffect trên Android 12 (API 31) trở lên.
  * Với máy cũ hơn, phần này không làm gì; nền vẫn có gradient trong suốt nên giao diện vẫn đúng.
  */
