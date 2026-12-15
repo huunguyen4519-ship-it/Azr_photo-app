@@ -1,33 +1,35 @@
 package com.azr.photo.ui.screens
 
+import android.net.Uri
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +51,7 @@ import coil.request.ImageRequest
 import com.azr.photo.data.Partition
 import com.azr.photo.data.VaultItem
 import com.azr.photo.data.VaultStorage
+import com.azr.photo.smart.SmartIndex
 import com.azr.photo.ui.glass.AmbientBackground
 import com.azr.photo.ui.glass.glassPanel
 import com.azr.photo.ui.theme.CrimsonAccent
@@ -67,6 +70,7 @@ fun GalleryScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val smart = remember { SmartIndex(context) }
 
     var items by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
     var reload by remember { mutableIntStateOf(0) }
@@ -74,9 +78,20 @@ fun GalleryScreen(
     var menuFor by remember { mutableStateOf<VaultItem?>(null) }
     var deleteOriginals by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var matchUris by remember { mutableStateOf<Set<String>?>(null) }
+    var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var duplicates by remember { mutableStateOf<List<List<String>>?>(null) }
 
     LaunchedEffect(partition, reload) {
         items = withContext(Dispatchers.IO) { storage.list(partition) }
+        smart.indexPending(storage, partition, items) { done, total -> progress = done to total }
+        progress = null
+        matchUris = if (query.isBlank()) null else smart.search(partition, query)
+    }
+
+    LaunchedEffect(query) {
+        matchUris = if (query.isBlank()) null else smart.search(partition, query)
     }
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -107,6 +122,8 @@ fun GalleryScreen(
         }
     }
 
+    val shown = matchUris?.let { set -> items.filter { it.uri.toString() in set } } ?: items
+
     Box(modifier = Modifier.fillMaxSize()) {
         AmbientBackground(tint = CrimsonAccent)
 
@@ -125,6 +142,30 @@ fun GalleryScreen(
                 }
             }
 
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .glassPanel(RoundedCornerShape(20.dp))
+            ) {
+                TextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Tìm theo nội dung hoặc chữ trong ảnh", color = Color(0xFFB8B8C4)) },
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = CrimsonLight,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -138,10 +179,30 @@ fun GalleryScreen(
                 Switch(checked = deleteOriginals, onCheckedChange = { deleteOriginals = it })
             }
 
-            if (items.isEmpty()) {
+            progress?.let { (done, total) ->
+                Text(
+                    "Đang phân tích ảnh $done/$total",
+                    color = Color(0xFFB8B8C4),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassChip("Tìm ảnh trùng") {
+                    scope.launch {
+                        duplicates = withContext(Dispatchers.IO) { smart.duplicateGroups(partition) }
+                    }
+                }
+            }
+
+            if (shown.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "Kho đang trống. Bấm \"Thêm ảnh\" bên dưới để bắt đầu.",
+                        if (items.isEmpty()) "Kho đang trống. Bấm \"Thêm ảnh\" bên dưới để bắt đầu."
+                        else "Không có ảnh nào khớp với từ khóa.",
                         color = Color(0xFFB8B8C4)
                     )
                 }
@@ -149,13 +210,11 @@ fun GalleryScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(110.dp),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp
-                    ),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(items, key = { it.uri.toString() }) { item ->
+                    items(shown, key = { it.uri.toString() }) { item ->
                         Thumb(
                             item = item,
                             storage = storage,
@@ -187,9 +246,7 @@ fun GalleryScreen(
         menuFor?.let { item ->
             Dialog(onDismissRequest = { menuFor = null }) {
                 Column(
-                    modifier = Modifier
-                        .glassPanel(RoundedCornerShape(28.dp))
-                        .padding(20.dp),
+                    modifier = Modifier.glassPanel(RoundedCornerShape(28.dp)).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("Ảnh đã chọn", style = MaterialTheme.typography.titleMedium, color = Color.White)
@@ -201,12 +258,48 @@ fun GalleryScreen(
                         menuFor = null
                         scope.launch {
                             withContext(Dispatchers.IO) { storage.delete(target.uri) }
+                            smart.forget(target.uri.toString())
                             reload++
                         }
                     }) {
                         Text("Xóa khỏi kho", color = CrimsonLight)
                     }
                     TextButton(onClick = { menuFor = null }) {
+                        Text("Đóng", color = Color(0xFFB8B8C4))
+                    }
+                }
+            }
+        }
+
+        duplicates?.let { groups ->
+            val extras = groups.flatMap { it.drop(1) }
+            Dialog(onDismissRequest = { duplicates = null }) {
+                Column(
+                    modifier = Modifier.glassPanel(RoundedCornerShape(28.dp)).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        if (groups.isEmpty()) "Không có ảnh trùng"
+                        else "Có ${groups.size} nhóm ảnh trùng, ${extras.size} ảnh thừa",
+                        color = Color.White
+                    )
+                    if (extras.isNotEmpty()) {
+                        TextButton(onClick = {
+                            duplicates = null
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    extras.forEach { uri ->
+                                        storage.delete(Uri.parse(uri))
+                                        smart.forget(uri)
+                                    }
+                                }
+                                reload++
+                            }
+                        }) {
+                            Text("Xóa ảnh thừa, giữ 1 ảnh mỗi nhóm", color = CrimsonLight)
+                        }
+                    }
+                    TextButton(onClick = { duplicates = null }) {
                         Text("Đóng", color = Color(0xFFB8B8C4))
                     }
                 }
