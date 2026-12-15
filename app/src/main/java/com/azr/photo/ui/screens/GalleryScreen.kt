@@ -6,8 +6,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +47,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -56,9 +66,12 @@ import com.azr.photo.ui.glass.AmbientBackground
 import com.azr.photo.ui.glass.glassPanel
 import com.azr.photo.ui.theme.CrimsonAccent
 import com.azr.photo.ui.theme.CrimsonLight
+import com.azr.photo.ui.screens.ViewerScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class PendingAction { EXPORT, DELETE }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -74,8 +87,11 @@ fun GalleryScreen(
 
     var items by remember { mutableStateOf<List<VaultItem>>(emptyList()) }
     var reload by remember { mutableIntStateOf(0) }
-    var viewing by remember { mutableStateOf<VaultItem?>(null) }
-    var menuFor by remember { mutableStateOf<VaultItem?>(null) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    var editing by remember { mutableStateOf<VaultItem?>(null) }
+    var selection by remember { mutableStateOf(setOf<String>()) }
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    var chromeVisible by remember { mutableStateOf(true) }
     var deleteOriginals by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -123,149 +139,246 @@ fun GalleryScreen(
     }
 
     val shown = matchUris?.let { set -> items.filter { it.uri.toString() in set } } ?: items
+    val selecting = selection.isNotEmpty()
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Cuộn lên (ngón tay vuốt lên) thì ẩn giao diện, cuộn xuống thì hiện lại.
+    val scrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -4f) chromeVisible = false
+                else if (available.y > 4f) chromeVisible = true
+                return Offset.Zero
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollConnection)) {
         AmbientBackground(tint = CrimsonAccent)
 
-        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("azr photo", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassChip("Cài đặt", onSettings)
-                    GlassChip("Khóa", onLock)
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .glassPanel(RoundedCornerShape(20.dp))
-            ) {
-                TextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Tìm theo nội dung hoặc chữ trong ảnh", color = Color(0xFFB8B8C4)) },
-                    singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = CrimsonLight,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .glassPanel(RoundedCornerShape(20.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Xóa ảnh gốc sau khi nhập", color = Color.White)
-                Switch(checked = deleteOriginals, onCheckedChange = { deleteOriginals = it })
-            }
-
-            progress?.let { (done, total) ->
+        if (shown.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    "Đang phân tích ảnh $done/$total",
-                    color = Color(0xFFB8B8C4),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    if (items.isEmpty()) "Kho đang trống. Bấm \"Thêm ảnh\" bên dưới để bắt đầu."
+                    else "Không có ảnh nào khớp với từ khóa.",
+                    color = Color(0xFFB8B8C4)
                 )
             }
-
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(110.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 210.dp, bottom = 120.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                GlassChip("Tìm ảnh trùng") {
-                    scope.launch {
-                        duplicates = withContext(Dispatchers.IO) { smart.duplicateGroups(partition) }
-                    }
-                }
-            }
-
-            if (shown.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        if (items.isEmpty()) "Kho đang trống. Bấm \"Thêm ảnh\" bên dưới để bắt đầu."
-                        else "Không có ảnh nào khớp với từ khóa.",
-                        color = Color(0xFFB8B8C4)
+                items(shown, key = { it.uri.toString() }) { item ->
+                    val key = item.uri.toString()
+                    Thumb(
+                        item = item,
+                        storage = storage,
+                        selected = key in selection,
+                        onClick = {
+                            if (selecting) {
+                                selection = if (key in selection) selection - key else selection + key
+                            } else {
+                                viewerIndex = shown.indexOf(item)
+                            }
+                        },
+                        onLongClick = { selection = selection + key }
                     )
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(110.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            }
+        }
+
+        // Thanh trên: tiêu đề, tìm kiếm, tùy chọn. Ẩn khi cuộn lên.
+        AnimatedVisibility(
+            visible = chromeVisible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it }
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(shown, key = { it.uri.toString() }) { item ->
-                        Thumb(
-                            item = item,
-                            storage = storage,
-                            onClick = { viewing = item },
-                            onLongClick = { menuFor = item }
-                        )
+                    Text("azr photo", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassChip("Cài đặt", onSettings)
+                        GlassChip("Khóa", onLock)
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .glassPanel(RoundedCornerShape(20.dp))
+                ) {
+                    TextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Tìm theo nội dung hoặc chữ trong ảnh", color = Color(0xFFB8B8C4)) },
+                        singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = CrimsonLight,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .glassPanel(RoundedCornerShape(20.dp))
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Xóa ảnh gốc sau khi nhập", color = Color.White)
+                    Switch(checked = deleteOriginals, onCheckedChange = { deleteOriginals = it })
+                }
+
+                progress?.let { (done, total) ->
+                    Text(
+                        "Đang phân tích ảnh $done/$total",
+                        color = Color(0xFFB8B8C4),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassChip("Tìm ảnh trùng") {
+                        scope.launch {
+                            duplicates = withContext(Dispatchers.IO) { smart.duplicateGroups(partition) }
+                        }
                     }
                 }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp)
-                .glassPanel(RoundedCornerShape(50))
-                .clickable(enabled = !busy) {
-                    pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        // Thanh dưới: khi chưa chọn thì là nút thêm ảnh; khi đang chọn thì là thao tác với các ảnh đã chọn.
+        if (selecting) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 28.dp)
+                    .glassPanel(RoundedCornerShape(50))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Đã chọn ${selection.size}", color = Color.White, modifier = Modifier.padding(end = 4.dp))
+                GlassChip("Giải mã") { pendingAction = PendingAction.EXPORT }
+                GlassChip("Xóa") { pendingAction = PendingAction.DELETE }
+                GlassChip("Hủy") { selection = emptySet() }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = chromeVisible,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp),
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .glassPanel(RoundedCornerShape(50))
+                        .clickable(enabled = !busy) {
+                            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        .padding(horizontal = 28.dp, vertical = 14.dp)
+                ) {
+                    Text(if (busy) "Đang mã hóa..." else "+  Thêm ảnh", color = Color.White)
                 }
-                .padding(horizontal = 28.dp, vertical = 14.dp)
-        ) {
-            Text(if (busy) "Đang mã hóa..." else "+  Thêm ảnh", color = Color.White)
+            }
         }
 
-        viewing?.let { item ->
-            ViewerScreen(storage = storage, item = item, onClose = { viewing = null })
+        viewerIndex?.let { index ->
+            ViewerScreen(
+                storage = storage,
+                items = shown,
+                startIndex = index,
+                onClose = { viewerIndex = null },
+                onEdit = { item ->
+                    viewerIndex = null
+                    editing = item
+                }
+            )
         }
 
-        menuFor?.let { item ->
-            Dialog(onDismissRequest = { menuFor = null }) {
+        editing?.let { item ->
+            EditorScreen(
+                storage = storage,
+                partition = partition,
+                item = item,
+                onClose = { editing = null },
+                onSaved = { old ->
+                    editing = null
+                    scope.launch {
+                        smart.forget(old.uri.toString())
+                        reload++
+                    }
+                }
+            )
+        }
+
+        pendingAction?.let { action ->
+            val count = selection.size
+            Dialog(onDismissRequest = { pendingAction = null }) {
                 Column(
                     modifier = Modifier.glassPanel(RoundedCornerShape(28.dp)).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Ảnh đã chọn", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    TextButton(onClick = { viewing = item; menuFor = null }) {
-                        Text("Xem ảnh", color = Color.White)
-                    }
+                    Text(
+                        if (action == PendingAction.EXPORT) "Giải mã $count ảnh ra thư viện?"
+                        else "Xóa $count ảnh khỏi kho?",
+                        color = Color.White
+                    )
+                    Text(
+                        if (action == PendingAction.EXPORT)
+                            "Ảnh sẽ được lưu vào Pictures/azr photo và bị xóa khỏi kho mã hóa. Sau khi giải mã, ảnh không còn được bảo vệ."
+                        else "Ảnh sẽ bị xóa khỏi kho. Thao tác này không hoàn tác được.",
+                        color = Color(0xFFB8B8C4)
+                    )
                     TextButton(onClick = {
-                        val target = item
-                        menuFor = null
+                        val targets = shown.filter { it.uri.toString() in selection }
+                        pendingAction = null
+                        selection = emptySet()
                         scope.launch {
-                            withContext(Dispatchers.IO) { storage.delete(target.uri) }
-                            smart.forget(target.uri.toString())
+                            busy = true
+                            withContext(Dispatchers.IO) {
+                                targets.forEach { item ->
+                                    runCatching {
+                                        if (action == PendingAction.EXPORT) storage.exportToGallery(item)
+                                        storage.delete(item.uri)
+                                        smart.forget(item.uri.toString())
+                                    }
+                                }
+                            }
+                            busy = false
                             reload++
                         }
                     }) {
-                        Text("Xóa khỏi kho", color = CrimsonLight)
+                        Text(
+                            if (action == PendingAction.EXPORT) "Giải mã" else "Xóa",
+                            color = CrimsonLight
+                        )
                     }
-                    TextButton(onClick = { menuFor = null }) {
-                        Text("Đóng", color = Color(0xFFB8B8C4))
+                    TextButton(onClick = { pendingAction = null }) {
+                        Text("Hủy", color = Color(0xFFB8B8C4))
                     }
                 }
             }
@@ -321,14 +434,15 @@ private fun GlassChip(label: String, onClick: () -> Unit) {
 }
 
 /**
- * Ô ảnh thu nhỏ. Bytes đã giải mã chỉ nằm trong RAM và được Coil decode ở kích thước 256px.
- * Không dùng blur trong ô để cuộn lưới luôn mượt.
+ * Ô ảnh thu nhỏ. Nhấn giữ để chọn, khi đang chọn thì nhấn để chọn thêm.
+ * Bytes đã giải mã chỉ nằm trong RAM; Coil decode ở 256px. Không dùng blur trong ô để cuộn mượt.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Thumb(
     item: VaultItem,
     storage: VaultStorage,
+    selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -358,6 +472,22 @@ private fun Thumb(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(2.dp, CrimsonLight, RoundedCornerShape(16.dp))
+                    .background(CrimsonAccent.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    "✓",
+                    color = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                )
+            }
         }
     }
 }

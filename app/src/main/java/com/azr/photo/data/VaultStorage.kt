@@ -1,8 +1,11 @@
 package com.azr.photo.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.azr.photo.security.CryptoManager
 import java.io.IOException
@@ -68,6 +71,43 @@ class VaultStorage(private val context: Context) {
 
     fun delete(uri: Uri): Boolean =
         DocumentFile.fromSingleUri(context, uri)?.delete() ?: false
+
+    /**
+     * Giải mã một ảnh và lưu ra thư viện chung (Pictures/azr photo).
+     * Sau bước này ảnh không còn được mã hóa, nên người gọi phải tự xóa bản trong kho nếu muốn.
+     */
+    fun exportToGallery(item: VaultItem) {
+        val bytes = read(item.uri)
+        val mime = detectMime(bytes)
+        val extension = when (mime) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> "jpg"
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "azr_${System.currentTimeMillis()}.$extension")
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/azr photo")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val target = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Không tạo được ảnh trong thư viện")
+        resolver.openOutputStream(target)?.use { it.write(bytes) }
+            ?: throw IOException("Không ghi được ảnh ra thư viện")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+            resolver.update(target, done, null, null)
+        }
+    }
+
+    private fun detectMime(b: ByteArray): String = when {
+        b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "image/jpeg"
+        b.size > 4 && b[0] == 0x89.toByte() && b[1] == 0x50.toByte() -> "image/png"
+        b.size > 12 && String(b, 0, 4) == "RIFF" && String(b, 8, 4) == "WEBP" -> "image/webp"
+        else -> "image/jpeg"
+    }
 
     private fun folderUri(): Uri? = prefs.getString(KEY_FOLDER, null)?.let(Uri::parse)
 
