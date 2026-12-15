@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">azr photo</string>
+    <string name="alias_calc">Máy tính</string>
+    <string name="alias_notes">Ghi chú</string>
+    <string name="alias_minimal">Tối giản</string>
+</resources>

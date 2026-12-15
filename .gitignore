@@ -1,0 +1,20 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+.externalNativeBuild/
+.cxx/
+
+# Keystore và bí mật
+*.jks
+*.keystore
+keystore.properties
+
+# Hệ điều hành
+.DS_Store
+Thumbs.db
